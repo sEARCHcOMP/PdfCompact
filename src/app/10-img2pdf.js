@@ -85,10 +85,7 @@
     });
     generateBtn.addEventListener('click', generatePdf);
 
-    function isHeic(file) {
-      const ext = file.name.toLowerCase().split('.').pop();
-      return ext === 'heic' || ext === 'heif' || file.type === 'image/heic' || file.type === 'image/heif';
-    }
+    function isHeic(file) { return isHeicFile(file); }   // 00-core の共有判定(.heic/.heif/.hif)
     function isTiff(file) {
       const ext = file.name.toLowerCase().split('.').pop();
       return ext === 'tif' || ext === 'tiff' || file.type === 'image/tiff' || file.type === 'image/tif';
@@ -105,72 +102,13 @@
       if (ok.includes(file.type)) return true;
       if (isHeic(file) || isTiff(file) || isBmp(file)) return true;
       const ext = file.name.toLowerCase().split('.').pop();
-      return ['png', 'jpg', 'jpeg', 'heic', 'heif', 'tif', 'tiff', 'bmp', 'avif'].includes(ext);
+      return ['png', 'jpg', 'jpeg', 'heic', 'heif', 'hif', 'tif', 'tiff', 'bmp', 'avif'].includes(ext);
     }
     function isValidInput(file) {
       return isValidImage(file) || isPdf(file);
     }
-    // HEIC/HEIF は通常 heic2any(同梱の旧 libheif)で変換する。ただし Apple の HDR HEIC
-    // (ゲインマップ付き・マルチイメージ・10bit 等)は旧 libheif が
-    // "ERR_LIBHEIF format not supported" で弾く。その時だけ新しい libheif(wasm)を
-    // 遅延ロードして再デコードする(初回起動を重くしないよう、失敗時に初めて取得)。
-    let _libheifPromise = null;
-    function loadLibheif() {
-      if (_libheifPromise) return _libheifPromise;
-      _libheifPromise = new Promise((resolve, reject) => {
-        if (window.libheif) { resolve(); return; }
-        const s = document.createElement('script');
-        s.src = 'https://cdn.jsdelivr.net/npm/libheif-js@1.18.2/libheif-wasm/libheif-bundle.js';
-        s.onload = () => resolve();
-        s.onerror = () => reject(new Error('高機能HEICデコーダの読み込みに失敗しました(この画像形式にはネット接続が必要です)'));
-        document.head.appendChild(s);
-      }).then(() => (typeof window.libheif === 'function' ? window.libheif() : window.libheif));
-      // 読込失敗(一時的なネット断など)はキャッシュを捨てて次回リトライ可能にする
-      _libheifPromise.catch(() => { _libheifPromise = null; });
-      return _libheifPromise;
-    }
-    // 新 libheif で HEIC → JPEG(File)。irot 回転はデコード時に適用され、canvas 出力は
-    // EXIF を持たないため、生成時の EXIF 回転処理と二重適用にならない。
-    // decoder は使い回す: HeifDecoder は内部に heif_context(WASMヒープ)を1本持ち解放APIが無い。
-    // 毎回 new すると context が漏れ続けるため、共有インスタンスにする(decode() は呼ぶたび
-    // 前回 context を自動 free するので、生存 context は常に最大1個に抑えられる)。
-    let _sharedHeifDecoder = null;
-    async function convertHeicViaLibheif(file) {
-      const lib = await loadLibheif();
-      if (!_sharedHeifDecoder) _sharedHeifDecoder = new lib.HeifDecoder();
-      const imgs = _sharedHeifDecoder.decode(new Uint8Array(await file.arrayBuffer()));
-      if (!imgs || imgs.length === 0) throw new Error('HEIF: 画像が見つかりません');
-      const img = imgs[0];
-      try {
-        const w = img.get_width(), h = img.get_height();
-        const canvas = document.createElement('canvas');
-        canvas.width = w; canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        const imageData = ctx.createImageData(w, h);
-        await new Promise((resolve, reject) => {
-          img.display(imageData, (d) => d ? resolve() : reject(new Error('HEIF: 画像の展開に失敗しました')));
-        });
-        ctx.putImageData(imageData, 0, 0);
-        const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.92));
-        canvas.width = 0; canvas.height = 0;
-        if (!blob) throw new Error('HEIF→JPEG 変換に失敗しました');
-        return new File([blob], file.name.replace(/\.hei[cf]$/i, '.jpg'), { type: 'image/jpeg' });
-      } finally {
-        // libheif の画像はメモリ解放が必要(バッチで複数枚処理する時のリーク防止)
-        for (const im of imgs) { try { if (im && im.free) im.free(); } catch (_) {} }
-      }
-    }
-    async function convertHeicToJpeg(file) {
-      try {
-        const blob = await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.92 });
-        const result = Array.isArray(blob) ? blob[0] : blob;
-        return new File([result], file.name.replace(/\.heic$/i, '.jpg').replace(/\.heif$/i, '.jpg'), { type: 'image/jpeg' });
-      } catch (e) {
-        // 旧 libheif が弾く HDR/マルチイメージ HEIC → 新 libheif で再挑戦(ここが唯一のフォールバック)
-        console.warn('[img2pdf] heic2any 失敗、libheif で再挑戦:', e && e.message);
-        return await convertHeicViaLibheif(file);
-      }
-    }
+    // HEIC/HEIF/HIF → JPEG は 00-core の共有 heicToJpegFile(heic2any → 失敗時は libheif)に一本化
+    async function convertHeicToJpeg(file) { return heicToJpegFile(file); }
     // TIFF → PNG (UTIF.js). Handles multi-page TIFFs by returning array of File objects.
     async function convertTiffToPng(file) {
       const buf = await file.arrayBuffer();
@@ -243,7 +181,7 @@
     async function addFiles(fileList) {
       const arr = [...fileList].filter(isValidInput);
       if (arr.length === 0) {
-        setStatus('⚠ PNG / JPG / HEIC / BMP / TIFF / AVIF / PDF のみ対応しています', 'error');
+        setStatus('⚠ PNG / JPG / HEIC・HEIF / BMP / TIFF / AVIF / PDF のみ対応しています', 'error');
         return;
       }
       setStatus('');
@@ -284,7 +222,7 @@
           } else {
             let file = origFile;
             if (isHeic(origFile)) {
-              setStatus(`HEIC変換中... (${loaded + 1}/${total})`, 'info');
+              setStatus(`HEIC/HEIF変換中... (${loaded + 1}/${total})`, 'info');
               file = await convertHeicToJpeg(origFile);
             } else if (isBmp(origFile)) {
               setStatus(`BMP読込中... (${loaded + 1}/${total})`, 'info');

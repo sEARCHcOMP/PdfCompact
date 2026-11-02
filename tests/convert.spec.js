@@ -69,4 +69,66 @@ test.describe('変換', () => {
     expect(names.sort()).toEqual(['big.jpg', 'photo (2).jpg', 'photo.jpg'].sort());  // 連番+巨大も完走
   });
 
+  // v4.8.2: 画像変換タブにも HEIC の救済(libheif フォールバック)と .HIF の受け付けを入れた
+  test('HEIC: heic2any が非対応形式で失敗したら libheif フォールバックを試みる(画像変換タブ。v4.8.1 まで救済なし)', async ({ page }) => {
+    await openApp(page);
+    await gotoTab(page, '変換');
+    const r = await page.evaluate(async () => {
+      window.heic2any = () => Promise.reject(new Error('ERR_LIBHEIF format not supported'));
+      let libheifRequested = false;
+      const origAppend = Node.prototype.appendChild;
+      Node.prototype.appendChild = function (node) {
+        if (node && node.tagName === 'SCRIPT' && /libheif/.test(node.src || '')) {
+          libheifRequested = true;
+          setTimeout(() => node.onerror && node.onerror(new Event('error')), 0);
+          return node;
+        }
+        return origAppend.call(this, node);
+      };
+      const inp = document.getElementById('convFileInput');
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array([1, 2, 3, 4])], 'hdr.heic', { type: '' }));
+      inp.files = dt.files;
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+      let status = '';
+      for (let i = 0; i < 60; i++) {
+        await new Promise(res => setTimeout(res, 100));
+        status = (document.getElementById('convStatusMsg') || {}).textContent || '';
+        if (libheifRequested && /読み込めません/.test(status)) break;
+      }
+      Node.prototype.appendChild = origAppend;
+      return { libheifRequested, status };
+    });
+    expect(r.libheifRequested).toBe(true);
+    expect(r.status).toMatch(/読み込めません/);
+  });
+
+  test('.HIF(カメラの HEIF)を受け付けて変換に回す(画像変換タブ)', async ({ page }) => {
+    await openApp(page);
+    await gotoTab(page, '変換');
+    const r = await page.evaluate(async () => {
+      // heic2any を「本物の JPEG を返す」偽物に(デコード自体は対象外。受け付けと流れだけを見る)
+      const cv = document.createElement('canvas'); cv.width = 120; cv.height = 80;
+      cv.getContext('2d').fillStyle = '#4a8'; cv.getContext('2d').fillRect(0, 0, 120, 80);
+      const jpg = await new Promise(res => cv.toBlob(res, 'image/jpeg', 0.9));
+      window.heic2any = () => Promise.resolve(jpg);
+      const inp = document.getElementById('convFileInput');
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array([1, 2, 3, 4])], 'DSC00123.HIF', { type: '' }));
+      inp.files = dt.files;
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+      let cards = 0, status = '';
+      for (let i = 0; i < 60; i++) {
+        await new Promise(res => setTimeout(res, 100));
+        cards = document.querySelectorAll('#convFileGrid > *').length;
+        status = (document.getElementById('convStatusMsg') || {}).textContent || '';
+        if (cards > 0) break;
+      }
+      return { cards, status, text: document.getElementById('convFileGrid').textContent };
+    });
+    expect(r.cards).toBe(1);
+    expect(r.status).not.toMatch(/のみ対応/);
+    expect(r.text).toContain('DSC00123.HIF');
+  });
+
 });

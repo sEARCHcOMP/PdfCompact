@@ -108,10 +108,7 @@
 
     // ---- Input type detection ----
     function getExt(f) { return f.name.toLowerCase().split('.').pop(); }
-    function isHeic(f) {
-      const e = getExt(f);
-      return e === 'heic' || e === 'heif' || f.type === 'image/heic' || f.type === 'image/heif';
-    }
+    function isHeic(f) { return isHeicFile(f); }   // 00-core の共有判定(.heic/.heif/.hif)
     function isTiff(f) {
       const e = getExt(f);
       return e === 'tif' || e === 'tiff' || f.type === 'image/tiff';
@@ -125,7 +122,7 @@
     }
     function isValidInput(f) {
       const e = getExt(f);
-      return ['png', 'jpg', 'jpeg', 'heic', 'heif', 'tif', 'tiff', 'bmp', 'avif', 'pdf'].includes(e)
+      return ['png', 'jpg', 'jpeg', 'heic', 'heif', 'hif', 'tif', 'tiff', 'bmp', 'avif', 'pdf'].includes(e)
         || isPdf(f) || isHeic(f) || isTiff(f) || isBmp(f)
         || ['image/png', 'image/jpeg', 'image/jpg', 'image/avif'].includes(f.type);
     }
@@ -135,11 +132,9 @@
       setModeStatus(statusMsg, document.getElementById('convActionBarStatus'), text, type);
     }
 
-    async function convertHeicToJpeg(file) {
-      const blob = await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.92 });
-      const result = Array.isArray(blob) ? blob[0] : blob;
-      return new File([result], file.name.replace(/\.(heic|heif)$/i, '.jpg'), { type: 'image/jpeg' });
-    }
+    // HEIC/HEIF/HIF → JPEG は 00-core の共有 heicToJpegFile に一本化
+    // (以前はここだけ heic2any 単独で、Apple の HDR HEIC が「変換できない」で止まっていた)
+    async function convertHeicToJpeg(file) { return heicToJpegFile(file); }
     async function convertTiffToCanvas(file) {
       // Returns array of {canvas, name} — one per TIFF page
       const buf = await file.arrayBuffer();
@@ -232,7 +227,7 @@
     async function addFiles(fileList) {
       const arr = [...fileList].filter(isValidInput);
       if (arr.length === 0) {
-        setStatus('⚠ PNG / JPG / HEIC / BMP / TIFF / AVIF / PDF のみ対応しています', 'error');
+        setStatus('⚠ PNG / JPG / HEIC・HEIF / BMP / TIFF / AVIF / PDF のみ対応しています', 'error');
         return;
       }
       if (isConverting) {

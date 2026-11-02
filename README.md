@@ -1,9 +1,9 @@
 # PDF Compact
 
-> **Version 4.8.1** · 2026-10-29
+> **Version 4.8.2** · 2026-11-02
 > ブラウザ完結型・サーバー不要・100% LOCAL の PDF ツールキット
 
-[![download](https://img.shields.io/badge/download-ZIP%20(4.8.1)-1a85ff?style=for-the-badge)](https://pdfcompact.pages.dev/PDF_Compact.zip)
+[![download](https://img.shields.io/badge/download-ZIP%20(4.8.2)-1a85ff?style=for-the-badge)](https://pdfcompact.pages.dev/PDF_Compact.zip)
 
 ---
 
@@ -47,6 +47,13 @@
 ---
 
 ## 📋 更新履歴
+
+### v4.8.2 (2026-11-02) — Patch (画像変換の HEIC 救済 + .HIF 対応)
+- **症状**: 画像変換タブで Apple の HDR HEIC(ゲインマップ付き・10bit)が「読み込めません」。画像→PDF にはあった libheif フォールバックが、画像変換の `convertHeicToJpeg` には無かった(heic2any 単独)
+- **直し**: HEIC/HEIF/HIF → JPEG の変換を `00-core-20-shared.js` の `isHeicFile` / `heicToJpegFile`(heic2any → 失敗時 libheif、decoder 共有)に一本化。両タブはそれを呼ぶだけ
+- **.HIF**(キヤノン・ソニーのカメラの HEIF)を拡張子・accept 属性の両方で受け付け。`image/heic-sequence` / `image/heif-sequence` も
+- **番犬**: 画像変換タブの libheif フォールバック配線テスト + .HIF 受け付けテスト(両タブ)。旧版に当てると 3 本とも落ちることを確認済み
+- 実際のカメラ HEIF(10bit 4:2:2)が libheif で開けるかは未確認(手元に実ファイルが無い)。開けない時は 1 枚ごとに「読み込めません」で知らせる
 
 ### v4.8.1 (2026-10-29) — Patch (スマホ転送の受信が動かない不具合の修正)
 - **症状**: スマホから送っても PC の「受信待ち」に行が出ず、承認ボタンが出ない(枠だけ出て中身が空)。v4.8.0 で持ち込んだ回帰

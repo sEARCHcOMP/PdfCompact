@@ -128,4 +128,31 @@ test.describe('画像→PDF', () => {
     expect(r.status).toMatch(/読み込めません/);      // 最終的な失敗は無言でなく明示される
   });
 
+  test('.HIF(カメラの HEIF)を受け付けて一覧に載る(v4.8.2)', async ({ page }) => {
+    await openApp(page);
+    await gotoTab(page, '画像');
+    const r = await page.evaluate(async () => {
+      const cv = document.createElement('canvas'); cv.width = 120; cv.height = 80;
+      cv.getContext('2d').fillStyle = '#4a8'; cv.getContext('2d').fillRect(0, 0, 120, 80);
+      const jpg = await new Promise(res => cv.toBlob(res, 'image/jpeg', 0.9));
+      window.heic2any = () => Promise.resolve(jpg);
+      const inp = document.getElementById('imgFileInput');
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array([1, 2, 3, 4])], 'IMG_0007.HIF', { type: '' }));
+      inp.files = dt.files;
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+      let cards = 0, status = '';
+      for (let i = 0; i < 60; i++) {
+        await new Promise(res => setTimeout(res, 100));
+        cards = document.querySelectorAll('#imgFileGrid .img-file-card').length;
+        status = (document.getElementById('imgStatusMsg') || {}).textContent || '';
+        if (cards > 0) break;
+      }
+      return { cards, status, name: document.querySelector('#imgFileGrid .img-file-name')?.textContent };
+    });
+    expect(r.cards).toBe(1);
+    expect(r.status).not.toMatch(/のみ対応/);
+    expect(r.name).toBe('IMG_0007.HIF');
+  });
+
 });

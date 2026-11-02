@@ -599,3 +599,81 @@
   });
 
   // Auto-detect: if PDF has significant text content, use doc mode
+
+  // ============================================================
+  // HEIC / HEIF / HIF(iPhone とカメラの高効率画像)→ JPEG。画像→PDF と画像変換の両方で使う共有部品。
+  //   通常は heic2any(同梱の旧 libheif)で変換する。Apple の HDR HEIC(ゲインマップ付き・
+  //   マルチイメージ・10bit 等)は旧 libheif が "ERR_LIBHEIF format not supported" で弾くので、
+  //   その時だけ新しい libheif(wasm)を遅延ロードして再デコードする(初回起動を重くしない)。
+  //   以前は画像→PDF だけにこの救済があり、画像変換タブは heic2any だけで止まっていた(v4.8.2 で統合)。
+  // ============================================================
+  function isHeicFile(file) {
+    const ext = String(file.name || '').toLowerCase().split('.').pop();
+    const type = String(file.type || '').toLowerCase();
+    return ['heic', 'heif', 'hif'].includes(ext)
+      || ['image/heic', 'image/heif', 'image/heic-sequence', 'image/heif-sequence'].includes(type);
+  }
+  let _libheifPromise = null;
+  function loadLibheif() {
+    if (_libheifPromise) return _libheifPromise;
+    _libheifPromise = new Promise((resolve, reject) => {
+      if (window.libheif) { resolve(); return; }
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/libheif-js@1.18.2/libheif-wasm/libheif-bundle.js';
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error('高機能HEICデコーダの読み込みに失敗しました(この画像形式にはネット接続が必要です)'));
+      document.head.appendChild(s);
+    }).then(() => (typeof window.libheif === 'function' ? window.libheif() : window.libheif));
+    // 読込失敗(一時的なネット断など)はキャッシュを捨てて次回リトライ可能にする
+    _libheifPromise.catch(() => { _libheifPromise = null; });
+    return _libheifPromise;
+  }
+  // 新 libheif で HEIC → JPEG(File)。irot 回転はデコード時に適用され、canvas 出力は
+  // EXIF を持たないため、生成時の EXIF 回転処理と二重適用にならない。
+  // decoder は使い回す: HeifDecoder は内部に heif_context(WASMヒープ)を1本持ち解放APIが無い。
+  // 毎回 new すると context が漏れ続けるため、共有インスタンスにする(decode() は呼ぶたび
+  // 前回 context を自動 free するので、生存 context は常に最大1個に抑えられる)。
+  let _sharedHeifDecoder = null;
+  async function convertHeicViaLibheif(file) {
+    const lib = await loadLibheif();
+    if (!_sharedHeifDecoder) _sharedHeifDecoder = new lib.HeifDecoder();
+    const imgs = _sharedHeifDecoder.decode(new Uint8Array(await file.arrayBuffer()));
+    if (!imgs || imgs.length === 0) throw new Error('HEIF: 画像が見つかりません');
+    const img = imgs[0];
+    try {
+      const w = img.get_width(), h = img.get_height();
+      const canvas = document.createElement('canvas');
+      canvas.width = w; canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      const imageData = ctx.createImageData(w, h);
+      await new Promise((resolve, reject) => {
+        img.display(imageData, (d) => d ? resolve() : reject(new Error('HEIF: 画像の展開に失敗しました')));
+      });
+      ctx.putImageData(imageData, 0, 0);
+      const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.92));
+      canvas.width = 0; canvas.height = 0;
+      if (!blob) throw new Error('HEIF→JPEG 変換に失敗しました');
+      return new File([blob], heicJpegName(file.name), { type: 'image/jpeg' });
+    } finally {
+      // libheif の画像はメモリ解放が必要(バッチで複数枚処理する時のリーク防止)
+      for (const im of imgs) { try { if (im && im.free) im.free(); } catch (_) {} }
+    }
+  }
+  // 拡張子を .jpg に付け替える(.heic / .heif / .hif のどれでも)
+  function heicJpegName(name) {
+    const base = String(name || 'image');
+    const dot = base.lastIndexOf('.');
+    const ext = dot >= 0 ? base.slice(dot + 1).toLowerCase() : '';
+    return (['heic', 'heif', 'hif'].includes(ext) ? base.slice(0, dot) : base) + '.jpg';
+  }
+  async function heicToJpegFile(file) {
+    try {
+      const blob = await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.92 });
+      const result = Array.isArray(blob) ? blob[0] : blob;
+      return new File([result], heicJpegName(file.name), { type: 'image/jpeg' });
+    } catch (e) {
+      // 旧 libheif が弾く HDR/マルチイメージ HEIC → 新 libheif で再挑戦(ここが唯一のフォールバック)
+      console.warn('[heic] heic2any 失敗、libheif で再挑戦:', e && e.message);
+      return await convertHeicViaLibheif(file);
+    }
+  }

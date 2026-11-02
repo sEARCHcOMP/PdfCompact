@@ -2010,7 +2010,7 @@
     <div class="part-label-pill">PART 04 / CONVERT</div>
     <h1 class="part-title">フォーマット<em>変換</em>の使い方</h1>
     <p class="part-lead">
-      JPG・PNG・HEIC・BMP・TIFF・PDFを相互変換。混ぜて投げてもOK、出力はZIPでまとめられます。
+      JPG・PNG・HEIC/HEIF・BMP・TIFF・PDFを相互変換。混ぜて投げてもOK、出力はZIPでまとめられます。
     </p>
   </section>
 
@@ -2128,7 +2128,7 @@
       <div class="section-num">MIXED INPUT</div>
       <h2 class="section-title">形式ごちゃまぜ投入OK</h2>
       <p class="section-lead">
-        JPG・PNG・HEIC・BMP・TIFF・PDFを同時に放り込んでも、全部まとめて処理されます。
+        JPG・PNG・HEIC/HEIF・BMP・TIFF・PDFを同時に放り込んでも、全部まとめて処理されます。
       </p>
     </div>
     <div class="heic-hero">
@@ -3284,7 +3284,7 @@
       <details class="faq-item">
         <summary class="faq-summary">対応している形式は?</summary>
         <div class="faq-body">
-          <p><strong>画像</strong>: PNG、JPG、HEIC/HEIF<br>
+          <p><strong>画像</strong>: PNG、JPG、HEIC/HEIF(カメラの .HIF も)<br>
              <strong>PDF</strong>: 通常のPDF(パスワードなし)</p>
           <p>画像とPDFを<strong>混ぜて投入OK</strong>。たとえば「現場写真10枚+仕様書PDF3ページ」をまとめて1冊のPDFに結合できます。他の画像形式(BMP、TIFF、GIFなど)は現在非対応です。</p>
         </div>
@@ -3555,6 +3555,15 @@
     </div>
     <div class="faq-list">
       <details class="faq-item" open>
+        <summary class="faq-summary">v4.8.2 (2026-11-02) — 画像変換でも iPhone の HEIC が通るように。カメラの .HIF にも対応</summary>
+        <div class="faq-body">
+          <ul style="margin-left:1.5em;line-height:1.9;">
+            <li><strong>画像変換</strong>で、最近の iPhone の写真(HDR の HEIC)が「読み込めません」になっていたのを直しました。画像→PDF と同じ高機能デコーダで読み直すようにしています(その時だけ約2MBの部品をネットから取得します)</li>
+            <li>キヤノン・ソニーなどのカメラが作る <strong>.HIF</strong>(HEIF)も、画像→PDF・画像変換の両方で受け付けます</li>
+          </ul>
+        </div>
+      </details>
+      <details class="faq-item">
         <summary class="faq-summary">v4.8.1 (2026-10-29) — スマホ転送の受信が動かない不具合を直しました</summary>
         <div class="faq-body">
           <p><strong>v4.8.0 で、スマートフォンから送った写真がパソコン側に出てこなくなっていました。</strong>この版で直っています。</p>

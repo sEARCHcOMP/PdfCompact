@@ -517,11 +517,31 @@
 
         const totalOutputPages = files.reduce((sum, f) => sum + (f.type === 'pdf' ? f.numPages : 1), 0);
         let completedPages = 0;
+        // v4.9.0: 出力の並び。写真のページは jsPDF の doc に描き(jsIndex)、PDF のページは描き直さず
+        // 最後に pdf-lib で元のまま複製する(線・文字がベクターのまま、文字検索・用紙サイズ・回転も元どおり)
+        const slots = [];           // { kind: 'js', jsIndex } | { kind: 'pdf', src, pageIndex }
+        let jsPages = 0;
+        const rasterNames = [];     // 保護付き等で pdf-lib が開けず、従来どおり画像にして入れた PDF
 
         for (let i = 0; i < files.length; i++) {
           const it = files[i];
 
           if (it.type === 'pdf') {
+            // v4.9.0: 元の PDF のまま入れる。ignoreEncryption は付けない(保護付きを無理に開くと
+            // 壊れた PDF を無言で出す = CLAUDE.md の地雷)。開けない時だけ従来の画像化に回す
+            let libDoc = null;
+            try {
+              libDoc = await window.PDFLib.PDFDocument.load(it.pdfBuffer.slice(0));
+            } catch (e) {
+              console.warn('[img2pdf] PDF を元のまま開けないため画像にして入れます:', it.name, e && e.message);
+            }
+            if (libDoc) {
+              for (let p = 0; p < libDoc.getPageCount(); p++) slots.push({ kind: 'pdf', src: libDoc, pageIndex: p });
+              completedPages += libDoc.getPageCount();
+              if (progressBar) progressBar.style.width = Math.round(completedPages / totalOutputPages * 100) + '%';
+              continue;
+            }
+            rasterNames.push(it.name);
             // Re-load the PDF fresh (buffer gets consumed by pdf.js)
             const srcPdf = await pdfjsLib.getDocument({ data: it.pdfBuffer.slice(0) }).promise;
             for (let p = 1; p <= srcPdf.numPages; p++) {
@@ -539,6 +559,7 @@
               }
               doc = addPageToDoc(doc, dataUrl, pageW, pageH, isFirst);
               isFirst = false;
+              slots.push({ kind: 'js', jsIndex: jsPages++ });
               completedPages++;
               if (progressBar) {
                 progressBar.style.width = Math.round(completedPages / totalOutputPages * 100) + '%';
@@ -579,6 +600,7 @@
               }
               doc = addPageToDoc(doc, imgData, pageW, pageH, isFirst);
               isFirst = false;
+              slots.push({ kind: 'js', jsIndex: jsPages++ });
             } catch (imgErr) {
               console.error('画像の変換に失敗:', it.name, imgErr);
               genFailedNames.push(it.name);
@@ -590,12 +612,40 @@
           }
         }
 
-        // v3.7.6 (M3): 全ファイル失敗時は doc が null のまま → 分かる言葉で止める
-        if (!doc) throw new Error(`すべてのファイルの変換に失敗しました: ${genFailedNames.join(' / ')}`);
+        // v3.7.6 (M3): 全ファイル失敗時は出力が空 → 分かる言葉で止める
+        if (slots.length === 0) throw new Error(`すべてのファイルの変換に失敗しました: ${genFailedNames.join(' / ')}`);
 
         const now = new Date();
         const ts = `${now.getFullYear()}${String(now.getMonth()+1).padStart(2,'0')}${String(now.getDate()).padStart(2,'0')}`;
-        let pdfBlob = doc.output('blob');
+        let pdfBlob;
+        if (!slots.some(sl => sl.kind === 'pdf')) {
+          pdfBlob = doc.output('blob');   // 写真だけ(または全部画像化)= 従来どおり
+        } else {
+          setStatus('PDFを組み立て中...', 'info');
+          await new Promise(r => setTimeout(r, 0));
+          const { PDFDocument } = window.PDFLib;
+          const out = await PDFDocument.create();
+          // 元ごとに1回でまとめて複製する(1ページずつ呼ぶと、共有のフォント等が何重にも入って重くなる)
+          const copied = new Map();
+          const copyAll = async (src, indices) => {
+            const pages = await out.copyPages(src, indices);
+            const m = new Map();
+            indices.forEach((pi, k) => m.set(pi, pages[k]));
+            copied.set(src, m);
+          };
+          if (doc) {
+            const jsLib = await PDFDocument.load(doc.output('arraybuffer'));
+            await copyAll(jsLib, jsLib.getPageIndices());
+            for (const sl of slots) if (sl.kind === 'js') sl.src = jsLib;
+          }
+          for (const src of new Set(slots.filter(sl => sl.kind === 'pdf').map(sl => sl.src))) {
+            await copyAll(src, src.getPageIndices());
+          }
+          for (const sl of slots) {
+            out.addPage(copied.get(sl.src).get(sl.kind === 'js' ? sl.jsIndex : sl.pageIndex));
+          }
+          pdfBlob = new Blob([await out.save({ useObjectStreams: true })], { type: 'application/pdf' });
+        }
         // v3.6.0: 出力前メタデータ除去 (imgtopdf は常にPDF・ガード不要)
         if (window.PdfSanitize) pdfBlob = await window.PdfSanitize.process(pdfBlob);
         const sizeMB = (pdfBlob.size / (1024 * 1024)).toFixed(2);
@@ -618,10 +668,13 @@
 
         // v3.7.6 (M3): 失敗分を除いた実ページ数で表示し、失敗があれば消えないまとめ表示にする
         const okPages = totalOutputPages - genFailedNames.length;
+        const rasterNote = rasterNames.length
+          ? ` / ⚠ 保護付きのため画像にして入れたPDF: ${rasterNames.join(' / ')}`
+          : '';
         if (genFailedNames.length) {
-          setStatus(`✓ ${okPages}ページ · ${sizeMB} MB (${qLabel}) · ダウンロード完了 / ⚠ ${genFailedNames.length}件は変換できず除外: ${genFailedNames.join(' / ')}`, 'error');
+          setStatus(`✓ ${okPages}ページ · ${sizeMB} MB (${qLabel}) · ダウンロード完了 / ⚠ ${genFailedNames.length}件は変換できず除外: ${genFailedNames.join(' / ')}${rasterNote}`, 'error');
         } else {
-          setStatus(`✓ ${okPages}ページ · ${sizeMB} MB (${qLabel}) · ダウンロード完了`, 'success');
+          setStatus(`✓ ${okPages}ページ · ${sizeMB} MB (${qLabel}) · ダウンロード完了${rasterNote}`, rasterNames.length ? 'error' : 'success');
         }
 
         // Celebrate!

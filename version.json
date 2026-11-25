@@ -1,5 +1,5 @@
 {
-  "version": "4.8.2",
-  "notes": "画像変換でも iPhone の HDR HEIC が通るように(libheif の救済を共有化)+ カメラの .HIF に対応",
+  "version": "4.9.0",
+  "notes": "画像→PDF に混ぜた PDF が元の画質のまま入るように",
   "download_path": "index.html"
 }

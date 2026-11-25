@@ -1,6 +1,6 @@
 // 画像→PDF モードのスモークテスト。v3.7.6 の H3(画像合わせ縦化け)/H4(EXIF無圧縮)の回帰防止。
 const { test } = require('@playwright/test');
-const { expect, openApp, gotoTab, armCapture, waitCapture, probePdfPixels, dark } = require('./helpers');
+const { expect, openApp, gotoTab, armCapture, waitCapture, probePdfPixels, pdfTexts, dark } = require('./helpers');
 
 /** 生成ボタンの出現を待ってクリック */
 async function clickGenerate(page) {
@@ -153,6 +153,80 @@ test.describe('画像→PDF', () => {
     expect(r.cards).toBe(1);
     expect(r.status).not.toMatch(/のみ対応/);
     expect(r.name).toBe('IMG_0007.HIF');
+  });
+
+  test('PDF と写真を混ぜても、PDF のページは元のまま(文字が残る・用紙サイズも元どおり)(v4.9.0)', async ({ page }) => {
+    await openApp(page);
+    await gotoTab(page, '画像');
+    await page.evaluate(async () => {
+      // A3横の図面 PDF(文字はベクター)+ 写真1枚
+      const { PDFDocument, StandardFonts, rgb } = window.PDFLib;
+      const d = await PDFDocument.create();
+      const font = await d.embedFont(StandardFonts.Helvetica);
+      const p = d.addPage([1191, 842]);
+      p.drawText('KEEP-VECTOR-123', { x: 100, y: 700, size: 24, font });
+      p.drawLine({ start: { x: 100, y: 600 }, end: { x: 1000, y: 600 }, thickness: 0.3, color: rgb(0, 0, 0) });
+      const pdfBytes = await d.save();
+      const cv = document.createElement('canvas'); cv.width = 800; cv.height = 600;
+      cv.getContext('2d').fillStyle = '#4a8'; cv.getContext('2d').fillRect(0, 0, 800, 600);
+      const jpg = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.9));
+      const inp = document.getElementById('imgFileInput');
+      const dt = new DataTransfer();
+      dt.items.add(new File([jpg], 'photo.jpg', { type: 'image/jpeg' }));
+      dt.items.add(new File([new Blob([pdfBytes], { type: 'application/pdf' })], 'zumen.pdf', { type: 'application/pdf' }));
+      inp.files = dt.files;
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.waitForFunction(() => document.querySelectorAll('#imgFileGrid .img-file-card').length === 2, null, { timeout: 20_000 });
+    await armCapture(page);
+    await clickGenerate(page);
+    const idx = await waitCapture(page, '%PDF');
+    const texts = await pdfTexts(page, idx);
+    const sizes = await page.evaluate(async (idx) => {
+      const rd = await window.pdfjsLib.getDocument({ data: window.__caps[idx].bytes.slice(0) }).promise;
+      const out = [];
+      for (let i = 1; i <= rd.numPages; i++) {
+        const vp = (await rd.getPage(i)).getViewport({ scale: 1 });
+        out.push([Math.round(vp.width), Math.round(vp.height)]);
+      }
+      return out;
+    }, idx);
+    expect(texts).toHaveLength(2);
+    expect(texts[0]).toBe('');                       // 1ページ目 = 写真
+    expect(texts[1]).toContain('KEEP-VECTOR-123');   // 2ページ目 = PDF。描き直すと文字が消える(v4.8.2 まで)
+    expect(sizes[0]).toEqual([842, 595]);            // 写真は設定どおり A4(横長写真なので横)
+    expect(sizes[1]).toEqual([1191, 842]);           // PDF は元の A3 横のまま
+  });
+
+  test('元のまま開けない PDF(保護付きなど)は画像にして入れ、そのことを画面に出す(v4.9.0)', async ({ page }) => {
+    await openApp(page);
+    await gotoTab(page, '画像');
+    await page.evaluate(async () => {
+      const { PDFDocument, StandardFonts } = window.PDFLib;
+      const d = await PDFDocument.create();
+      const font = await d.embedFont(StandardFonts.Helvetica);
+      d.addPage([595, 842]).drawText('LOCKED-PDF', { x: 100, y: 700, size: 24, font });
+      const pdfBytes = await d.save();
+      // 保護付きの代わりに、pdf-lib の読み込みを必ず失敗させる(pdf.js では開ける = 保護付きと同じ状況)
+      const orig = window.PDFLib.PDFDocument.load;
+      window.PDFLib.PDFDocument.load = () => Promise.reject(new Error('Input document is encrypted'));
+      window.__restoreLoad = () => { window.PDFLib.PDFDocument.load = orig; };
+      const inp = document.getElementById('imgFileInput');
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Blob([pdfBytes], { type: 'application/pdf' })], 'locked.pdf', { type: 'application/pdf' }));
+      inp.files = dt.files;
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.waitForFunction(() => document.querySelectorAll('#imgFileGrid .img-file-card').length === 1, null, { timeout: 20_000 });
+    await armCapture(page);
+    await clickGenerate(page);
+    const idx = await waitCapture(page, '%PDF');
+    await page.evaluate(() => window.__restoreLoad());
+    const texts = await pdfTexts(page, idx);
+    const status = await page.evaluate(() => document.getElementById('imgStatusMsg').textContent);
+    expect(texts).toHaveLength(1);                         // 落とさず 1 ページ出る
+    expect(status).toContain('保護付きのため画像にして入れたPDF');
+    expect(status).toContain('locked.pdf');
   });
 
 });

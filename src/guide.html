@@ -3296,7 +3296,8 @@
           <p>・現場写真(JPG) + 仕様書(PDF) → 引継書類1冊に<br>
              ・スクショ(PNG) + 契約書(PDF) → 社内回覧用1冊に<br>
              ・複数のPDFを結合するだけの使い方もOK</p>
-          <p>PDFは各ページが画像として取り込まれ、設定した用紙サイズ・画質で出力PDFに結合されます。<strong>PDFは1つのブロック</strong>として扱われるので、並び替え時は全ページが一緒に移動します。</p>
+          <p>PDFのページは<strong>元の画質のまま</strong>(線や文字は描き直さず、文字の検索もできる状態で)結合されます。用紙サイズと画質の設定は写真のページにだけ効き、PDFのページは元の用紙サイズのままです。<strong>PDFは1つのブロック</strong>として扱われるので、並び替え時は全ページが一緒に移動します。</p>
+          <p>保護付き(編集ロック)のPDFだけは元のまま結合できないため、画像にして入れます。その場合は完了の表示でお知らせします。</p>
         </div>
       </details>
       <details class="faq-item">
@@ -3555,6 +3556,18 @@
     </div>
     <div class="faq-list">
       <details class="faq-item" open>
+        <summary class="faq-summary">v4.9.0 (2026-11-26) — 画像→PDF に混ぜた PDF が元の画質のまま入るように</summary>
+        <div class="faq-body">
+          <p><strong>写真とPDFを1冊にまとめる時、PDFのページが粗くなっていたのを直しました。</strong></p>
+          <ul style="margin-left:1.5em;line-height:1.9;">
+            <li>これまではPDFの各ページを一度画像に描き直していたため、図面の細い線や小さな文字がぼやけ、文字の検索もできなくなっていました</li>
+            <li>いまはPDFのページを<strong>元のまま</strong>結合します。線と文字はくっきりしたまま、文字の検索もでき、用紙サイズ(A3の図面ならA3)と向きも元どおりです。ファイルも軽くなります</li>
+            <li>用紙サイズ・余白・画質の設定は、写真のページにだけ効きます</li>
+            <li>保護付き(編集ロック)のPDFだけは元のまま結合できないため、これまでどおり画像にして入れ、完了の表示でお知らせします</li>
+          </ul>
+        </div>
+      </details>
+      <details class="faq-item">
         <summary class="faq-summary">v4.8.2 (2026-11-02) — 画像変換でも iPhone の HEIC が通るように。カメラの .HIF にも対応</summary>
         <div class="faq-body">
           <ul style="margin-left:1.5em;line-height:1.9;">

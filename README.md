@@ -1,9 +1,9 @@
 # PDF Compact
 
-> **Version 4.8.2** · 2026-11-02
+> **Version 4.9.0** · 2026-11-26
 > ブラウザ完結型・サーバー不要・100% LOCAL の PDF ツールキット
 
-[![download](https://img.shields.io/badge/download-ZIP%20(4.8.2)-1a85ff?style=for-the-badge)](https://pdfcompact.pages.dev/PDF_Compact.zip)
+[![download](https://img.shields.io/badge/download-ZIP%20(4.9.0)-1a85ff?style=for-the-badge)](https://pdfcompact.pages.dev/PDF_Compact.zip)
 
 ---
 
@@ -47,6 +47,13 @@
 ---
 
 ## 📋 更新履歴
+
+### v4.9.0 (2026-11-26) — Minor (画像→PDF: 混ぜた PDF を元のまま結合)
+- **症状**: 写真と PDF を混ぜて1冊にすると、PDF のページが粗くなる(利用者の報告)。`renderPdfPageToJpeg`(無圧縮でも縮尺 2.5 ≒ 180dpi の JPEG)で全ページを描き直していたため。文字検索も消えていた
+- **直し**: PDF は `PDFLib.PDFDocument.load` で開き、`copyPages` で元のまま複製。写真のページは従来どおり jsPDF で描き、最後に pdf-lib で並び順どおりに組み直す(元ごとに `copyPages` を1回にまとめ、共有フォント等の重複を防ぐ)。PDF だけ・写真だけの時も同じ道(写真だけなら従来の jsPDF 出力そのまま)
+- 用紙サイズ・余白・画質の設定は写真のページだけに効く。PDF のページは元の用紙サイズ・回転・CropBox のまま
+- **保護付き PDF**: `ignoreEncryption` は付けない(CLAUDE.md の地雷)。pdf-lib で開けない PDF だけ従来の画像化に回し、完了表示に「保護付きのため画像にして入れたPDF」と出す
+- **番犬**: A3 横のベクター PDF + 写真 → PDF の文字が残る・用紙が A3 横のまま / pdf-lib で開けない PDF → 画像化して画面に表示。旧版(v4.8.2)に当てると 2 本とも落ちることを確認済み
 
 ### v4.8.2 (2026-11-02) — Patch (画像変換の HEIC 救済 + .HIF 対応)
 - **症状**: 画像変換タブで Apple の HDR HEIC(ゲインマップ付き・10bit)が「読み込めません」。画像→PDF にはあった libheif フォールバックが、画像変換の `convertHeicToJpeg` には無かった(heic2any 単独)

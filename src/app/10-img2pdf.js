@@ -178,6 +178,70 @@
       });
     }
 
+    // v4.10.0: 一覧の見本は 1 枚ずつ小さく作る。元の写真(1200 万画素)のまま並べると 1 枚 50MB 近い
+    // メモリで描き続け、100 枚で数 GB になって並べ替えも PDF 作成も重くなっていた。
+    // 札(名前・番号)はすぐ並べ、見本はあとから 4 枚ずつ並行で埋める(並べ替え・削除は見本を待たずにできる)。
+    // PDF を作る時は今までどおり元の file を使う(画質は変えない)。
+    const THUMB_PX = 320;
+    const THUMB_PLACEHOLDER = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+    // 縮めながら読む(createImageBitmap の縮小指定)。向きは EXIF どおり。
+    // この機能が使えないブラウザでは img で読んで縮めて描く
+    async function makeThumbUrl(it) {
+      const k = Math.min(1, THUMB_PX / Math.max(it.width, it.height));
+      const w = Math.max(1, Math.round(it.width * k));
+      const h = Math.max(1, Math.round(it.height * k));
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      let bmp = null;
+      try {
+        bmp = await createImageBitmap(it.file, { imageOrientation: 'from-image', resizeWidth: w, resizeHeight: h, resizeQuality: 'medium' });
+      } catch (_) { bmp = null; }
+      if (bmp) {
+        ctx.drawImage(bmp, 0, 0, w, h);
+        bmp.close();
+      } else {
+        const u = URL.createObjectURL(it.file);
+        try {
+          const im = await new Promise((res, rej) => { const x = new Image(); x.onload = () => res(x); x.onerror = rej; x.src = u; });
+          ctx.drawImage(im, 0, 0, w, h);
+          im.removeAttribute('src');
+        } finally { URL.revokeObjectURL(u); }
+      }
+      return new Promise(res => c.toBlob(b => {
+        c.width = 0; c.height = 0;
+        res(b ? URL.createObjectURL(b) : null);
+      }, 'image/jpeg', 0.82));
+    }
+    // まだ見本の無い写真の見本を作り、できた札から差し替える。作れなければ元の写真を見せる(従来どおり)
+    let thumbRunning = false;
+    async function fillThumbs() {
+      if (thumbRunning) return;
+      thumbRunning = true;
+      try {
+        for (;;) {
+          const pending = files.filter(f => f.type === 'image' && !f.url && !f.thumbBusy).slice(0, 4);
+          if (pending.length === 0) break;
+          await Promise.all(pending.map(async (it) => {
+            it.thumbBusy = true;
+            let u = null;
+            try { u = await makeThumbUrl(it); } catch (e) { console.warn('[img2pdf] 見本を作れません:', it.name, e && e.message); }
+            if (!u) u = URL.createObjectURL(it.file);
+            it.thumbBusy = false;
+            const idx = files.indexOf(it);
+            if (idx < 0) { URL.revokeObjectURL(u); return; }   // 待っている間に消された
+            it.url = u;
+            const im = fileGrid.children[idx] && fileGrid.children[idx].querySelector('.img-file-thumb');
+            if (im) im.src = u;
+          }));
+        }
+      } finally {
+        thumbRunning = false;
+      }
+    }
+
     async function addFiles(fileList) {
       const arr = [...fileList].filter(isValidInput);
       if (arr.length === 0) {
@@ -204,11 +268,13 @@
                 const img = new Image();
                 img.onload = () => {
                   files.push({
-                    type: 'image', file: pf, url,
+                    type: 'image', file: pf, url: null,   // 見本はあとから fillThumbs が入れる
                     name: pf.name,
                     width: img.naturalWidth,
                     height: img.naturalHeight
                   });
+                  img.removeAttribute('src');
+                  URL.revokeObjectURL(url);
                   resolve();
                 };
                 img.onerror = () => {
@@ -234,11 +300,13 @@
               img.onload = () => {
                 files.push({
                   type: 'image',
-                  file, url,
+                  file, url: null,   // 見本はあとから fillThumbs が入れる
                   name: origFile.name,
                   width: img.naturalWidth,
                   height: img.naturalHeight
                 });
+                img.removeAttribute('src');
+                URL.revokeObjectURL(url);
                 resolve();
               };
               img.onerror = () => {
@@ -260,6 +328,7 @@
       // 失敗があれば消えないまとめ表示(従来は直後の setStatus('') で一瞬で消えて無言スキップになっていた)
       setStatus(failedNames.length ? `⚠ ${failedNames.length}件を読み込めませんでした: ${failedNames.join(' / ')}` : '');
       render();
+      fillThumbs();
       // ドロップ後、結果が見える位置へ自動スクロール
       requestAnimationFrame(() => {
         if (actionBar && actionBar.offsetParent) actionBar.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -268,39 +337,37 @@
 
     // escapeHtml は 00-core の共有版を使う
 
-    function render() {
+    // 上の数(◯枚の画像 · 出力◯ページ)と、操作の帯の出し入れ
+    function renderStats() {
       const imageCount = files.filter(f => f.type === 'image').length;
       const pdfCount = files.filter(f => f.type === 'pdf').length;
       const totalOutputPages = files.reduce((sum, f) => sum + (f.type === 'pdf' ? f.numPages : 1), 0);
-
+      const fbar = document.getElementById('imgFilenameBar');
       if (files.length === 0) {
         totalStats.textContent = '0 ファイル';
         actionBar.style.display = 'none';
-        const fbar = document.getElementById('imgFilenameBar');
         if (fbar) fbar.style.display = 'none';
         if (listPanel) listPanel.style.display = 'none';
-        fileGrid.innerHTML = '';
         return;
       }
-
       const parts = [];
       if (imageCount > 0) parts.push(`${imageCount}枚の画像`);
       if (pdfCount > 0) parts.push(`${pdfCount}個のPDF`);
       totalStats.innerHTML = `<strong style="color:white;">${parts.join(' + ')}</strong> · 出力 ${totalOutputPages}ページ`;
       actionBar.style.display = 'flex';
-      const fbar = document.getElementById('imgFilenameBar');
       if (fbar) fbar.style.display = 'flex';
       if (listPanel) listPanel.style.display = 'block';
+    }
 
-      fileGrid.innerHTML = files.map((it, i) => {
-        const isPdfItem = it.type === 'pdf';
-        const cardCls = 'img-file-card' + (isPdfItem ? ' is-pdf' : '');
-        const pdfBadge = isPdfItem ? `<div class="pdf-type-badge">PDF</div>` : '';
-        const pagesBadge = isPdfItem ? `<div class="pdf-pages-badge">${it.numPages}ページ</div>` : '';
-        return `
+    function cardHtml(it, i) {
+      const isPdfItem = it.type === 'pdf';
+      const cardCls = 'img-file-card' + (isPdfItem ? ' is-pdf' : '');
+      const pdfBadge = isPdfItem ? `<div class="pdf-type-badge">PDF</div>` : '';
+      const pagesBadge = isPdfItem ? `<div class="pdf-pages-badge">${it.numPages}ページ</div>` : '';
+      return `
           <div class="${cardCls}" draggable="true" data-idx="${i}">
             ${pdfBadge}
-            <img class="img-file-thumb" src="${it.url}" alt="${escapeHtml(it.name)}">
+            <img class="img-file-thumb" src="${it.url || THUMB_PLACEHOLDER}" alt="${escapeHtml(it.name)}">
             ${pagesBadge}
             <button class="img-file-remove" data-remove="${i}" title="削除" aria-label="削除">
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
@@ -314,48 +381,79 @@
             </div>
           </div>
         `;
-      }).join('');
+    }
 
-      fileGrid.querySelectorAll('[data-remove]').forEach(btn => {
-        btn.addEventListener('click', ev => {
-          ev.stopPropagation();
-          const idx = +btn.dataset.remove;
-          const it = files[idx];
-          if (it.url && it.url.startsWith('blob:')) URL.revokeObjectURL(it.url);
-          files.splice(idx, 1);
-          render();
-        });
-      });
+    // 一覧を作り直すのは、ファイルを足した時・全部消した時だけ
+    function render() {
+      renderStats();
+      fileGrid.innerHTML = files.map(cardHtml).join('');
+    }
 
-      fileGrid.querySelectorAll('.img-file-card').forEach(card => {
-        card.addEventListener('dragstart', ev => {
-          dragIdx = +card.dataset.idx;
-          card.classList.add('dragging');
-          ev.dataTransfer.effectAllowed = 'move';
-        });
-        card.addEventListener('dragend', () => {
-          card.classList.remove('dragging');
-          dragIdx = null;
-          fileGrid.querySelectorAll('.img-file-card').forEach(c => c.classList.remove('dragover-card'));
-        });
-        card.addEventListener('dragover', ev => {
-          ev.preventDefault();
-          ev.dataTransfer.dropEffect = 'move';
-          card.classList.add('dragover-card');
-        });
-        card.addEventListener('dragleave', () => card.classList.remove('dragover-card'));
-        card.addEventListener('drop', ev => {
-          ev.preventDefault();
-          card.classList.remove('dragover-card');
-          const toIdx = +card.dataset.idx;
-          if (dragIdx !== null && dragIdx !== toIdx) {
-            const item = files.splice(dragIdx, 1)[0];
-            files.splice(toIdx, 0, item);
-            render();
-          }
-        });
+    // 並べ替え・削除の後は札を動かすだけにして、番号だけ振り直す(v4.10.0)
+    function renumber() {
+      [...fileGrid.children].forEach((card, i) => {
+        card.dataset.idx = i;
+        const rm = card.querySelector('[data-remove]');
+        if (rm) rm.dataset.remove = i;
+        const num = card.querySelector('.img-file-num');
+        if (num) num.textContent = i + 1;
       });
     }
+
+    // イベントは一覧に 1 回だけ付ける(札ごとに付け直さない)
+    const cardOf = (ev) => ev.target.closest && ev.target.closest('.img-file-card');
+    fileGrid.addEventListener('click', ev => {
+      const btn = ev.target.closest && ev.target.closest('[data-remove]');
+      if (!btn) return;
+      ev.stopPropagation();
+      const idx = +btn.dataset.remove;
+      const it = files[idx];
+      if (!it) return;
+      if (it.url && it.url.startsWith('blob:')) URL.revokeObjectURL(it.url);
+      files.splice(idx, 1);
+      btn.closest('.img-file-card').remove();
+      renumber();
+      renderStats();
+    });
+    fileGrid.addEventListener('dragstart', ev => {
+      const card = cardOf(ev);
+      if (!card) return;
+      dragIdx = +card.dataset.idx;
+      card.classList.add('dragging');
+      ev.dataTransfer.effectAllowed = 'move';
+    });
+    fileGrid.addEventListener('dragend', ev => {
+      const card = cardOf(ev);
+      if (card) card.classList.remove('dragging');
+      dragIdx = null;
+      fileGrid.querySelectorAll('.dragover-card').forEach(c => c.classList.remove('dragover-card'));
+    });
+    fileGrid.addEventListener('dragover', ev => {
+      const card = cardOf(ev);
+      if (!card) return;
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = 'move';
+      card.classList.add('dragover-card');
+    });
+    fileGrid.addEventListener('dragleave', ev => {
+      const card = cardOf(ev);
+      if (card) card.classList.remove('dragover-card');
+    });
+    fileGrid.addEventListener('drop', ev => {
+      const card = cardOf(ev);
+      if (!card) return;
+      ev.preventDefault();
+      card.classList.remove('dragover-card');
+      const toIdx = +card.dataset.idx;
+      if (dragIdx !== null && dragIdx !== toIdx) {
+        const item = files.splice(dragIdx, 1)[0];
+        files.splice(toIdx, 0, item);
+        // 配列と同じ動き: 前から後ろへは相手の後ろ、後ろから前へは相手の前に入る
+        const moving = fileGrid.children[dragIdx];
+        if (dragIdx < toIdx) card.after(moving); else card.before(moving);
+        renumber();
+      }
+    });
 
     const QUALITY_PRESETS = {
       light:    { maxPx: 1200, jpegQuality: 0.55 },
@@ -372,30 +470,32 @@
         default: return null;
       }
     }
+    // v4.10.0: 元の写真は object URL で読む(以前は FileReader で base64 の文字にしてから読んでいて、
+    // 1 枚ごとに元の 1.3 倍の文字列が増えていた)。描き終わった canvas と画像はすぐ手放す
     function compressImage(file, maxPx, jpegQuality) {
       return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onerror = reject;
-        reader.onload = () => {
-          const img = new Image();
-          img.onerror = reject;
-          img.onload = () => {
-            let w = img.naturalWidth, h = img.naturalHeight;
-            if (maxPx < Infinity && (w > maxPx || h > maxPx)) {
-              if (w > h) { h = Math.round(h * (maxPx / w)); w = maxPx; }
-              else { w = Math.round(w * (maxPx / h)); h = maxPx; }
-            }
-            const canvas = document.createElement('canvas');
-            canvas.width = w; canvas.height = h;
-            const ctx = canvas.getContext('2d');
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(0, 0, w, h);
-            ctx.drawImage(img, 0, 0, w, h);
-            resolve(canvas.toDataURL('image/jpeg', jpegQuality));
-          };
-          img.src = reader.result;
+        const src = URL.createObjectURL(file);
+        const img = new Image();
+        img.onerror = (e) => { URL.revokeObjectURL(src); reject(e); };
+        img.onload = () => {
+          let w = img.naturalWidth, h = img.naturalHeight;
+          if (maxPx < Infinity && (w > maxPx || h > maxPx)) {
+            if (w > h) { h = Math.round(h * (maxPx / w)); w = maxPx; }
+            else { w = Math.round(w * (maxPx / h)); h = maxPx; }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w; canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          const out = canvas.toDataURL('image/jpeg', jpegQuality);
+          canvas.width = 0; canvas.height = 0;
+          img.removeAttribute('src');
+          URL.revokeObjectURL(src);
+          resolve(out);
         };
-        reader.readAsDataURL(file);
+        img.src = src;
       });
     }
     function loadImageData(file) {

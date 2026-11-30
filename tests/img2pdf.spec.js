@@ -229,4 +229,154 @@ test.describe('画像→PDF', () => {
     expect(status).toContain('locked.pdf');
   });
 
+  // ---- v4.10.0: 写真が多くても軽く(一覧の見本は小さく作る・並べ替えで作り直さない) ----
+  async function addCanvasPhotos(page, specs) {
+    await page.evaluate(async (specs) => {
+      const dt = new DataTransfer();
+      for (const sp of specs) {
+        const cv = document.createElement('canvas'); cv.width = sp.w; cv.height = sp.h;
+        cv.getContext('2d').fillStyle = sp.color; cv.getContext('2d').fillRect(0, 0, sp.w, sp.h);
+        const b = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.9));
+        dt.items.add(new File([b], sp.name, { type: 'image/jpeg' }));
+      }
+      const inp = document.getElementById('imgFileInput');
+      inp.files = dt.files;
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+    }, specs);
+    await page.waitForFunction((n) => {
+      const imgs = [...document.querySelectorAll('#imgFileGrid .img-file-thumb')];
+      return imgs.length === n && imgs.every(i => i.src.startsWith('blob:') && i.complete && i.naturalWidth > 0);
+    }, specs.length, { timeout: 20_000 });
+  }
+
+  test('一覧の見本は小さく作る(元の写真のまま並べない)。PDF は元の写真の画素で作る(v4.10.0)', async ({ page }) => {
+    await openApp(page);
+    await gotoTab(page, '画像');
+    await addCanvasPhotos(page, [{ name: 'big.jpg', w: 2400, h: 1800, color: '#4a8' }]);
+    const thumb = await page.evaluate(() => {
+      const i = document.querySelector('#imgFileGrid .img-file-thumb');
+      return { w: i.naturalWidth, h: i.naturalHeight };
+    });
+    expect(Math.max(thumb.w, thumb.h)).toBeLessThanOrEqual(320);    // v4.9.0 までは 2400x1800 のまま
+    expect(Math.abs(thumb.w / thumb.h - 2400 / 1800)).toBeLessThan(0.02);
+    // 画像合わせ + 無圧縮: PDF のページは元の写真の大きさ(96dpi 換算)のまま = 見本で作っていない
+    await page.evaluate(() => {
+      document.querySelector('#imgQualityPresets [data-q="original"]').click();
+      document.querySelector('#imgPageSizePresets [data-size="fit"]').click();
+    });
+    await armCapture(page);
+    await clickGenerate(page);
+    const idx = await waitCapture(page, '%PDF');
+    const r = await probePdfPixels(page, idx, [['c', 0.5, 0.5]]);
+    expect(r.vpW).toBe(Math.round(2400 * 72 / 96));
+    expect(r.vpH).toBe(Math.round(1800 * 72 / 96));
+  });
+
+  test('一覧の見本も EXIF の向きどおり(Orientation=6 は縦長・上が赤)(v4.10.0)', async ({ page }) => {
+    await openApp(page);
+    await gotoTab(page, '画像');
+    await page.evaluate(async () => {
+      const cv = document.createElement('canvas'); cv.width = 800; cv.height = 400;
+      const x = cv.getContext('2d');
+      x.fillStyle = '#dd0000'; x.fillRect(0, 0, 400, 400);
+      x.fillStyle = '#0000dd'; x.fillRect(400, 0, 400, 400);
+      const jbytes = new Uint8Array(await (await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.95))).arrayBuffer());
+      const exif = new Uint8Array([
+        0xFF, 0xE1, 0x00, 0x22, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00,
+        0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00,
+        0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+      ]);
+      const out = new Uint8Array(jbytes.length + exif.length);
+      out.set(jbytes.slice(0, 2), 0); out.set(exif, 2); out.set(jbytes.slice(2), 2 + exif.length);
+      const dt = new DataTransfer();
+      dt.items.add(new File([out], 'rot6.jpg', { type: 'image/jpeg' }));
+      const inp = document.getElementById('imgFileInput');
+      inp.files = dt.files;
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.waitForFunction(() => {
+      const i = document.querySelector('#imgFileGrid .img-file-thumb');
+      return i && i.src.startsWith('blob:') && i.complete && i.naturalWidth > 0;
+    }, null, { timeout: 20_000 });
+    const r = await page.evaluate(() => {
+      const i = document.querySelector('#imgFileGrid .img-file-thumb');
+      const c = document.createElement('canvas'); c.width = i.naturalWidth; c.height = i.naturalHeight;
+      const x = c.getContext('2d'); x.drawImage(i, 0, 0);
+      const top = x.getImageData(Math.round(c.width / 2), Math.round(c.height * 0.2), 1, 1).data;
+      const bottom = x.getImageData(Math.round(c.width / 2), Math.round(c.height * 0.8), 1, 1).data;
+      return { w: i.naturalWidth, h: i.naturalHeight, top: [...top], bottom: [...bottom] };
+    });
+    expect(r.h).toBeGreaterThan(r.w);       // 縦長
+    expect(r.top[0]).toBeGreaterThan(150);  // 上 = 赤
+    expect(r.top[2]).toBeLessThan(100);
+    expect(r.bottom[2]).toBeGreaterThan(150); // 下 = 青
+  });
+
+  test('並べ替え・削除で札を作り直さない。順番・番号・PDF の並びは今までどおり(v4.10.0)', async ({ page }) => {
+    await openApp(page);
+    await gotoTab(page, '画像');
+    await addCanvasPhotos(page, [
+      { name: 'a.jpg', w: 400, h: 300, color: '#ff0000' },
+      { name: 'b.jpg', w: 400, h: 300, color: '#00c000' },
+      { name: 'c.jpg', w: 400, h: 300, color: '#0000ff' },
+      { name: 'd.jpg', w: 400, h: 300, color: '#808080' },
+    ]);
+    // 札に目印を付けておく(作り直されたら消える)
+    await page.evaluate(() => document.querySelectorAll('#imgFileGrid .img-file-card').forEach((c, i) => { c.__mark = 'card' + i; }));
+    const drag = (from, to) => page.evaluate(({ from, to }) => {
+      const cards = document.querySelectorAll('#imgFileGrid .img-file-card');
+      const dt = new DataTransfer();
+      cards[from].dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      cards[to].dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      cards[to].dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      cards[from].dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    }, { from, to });
+    const state = () => page.evaluate(() => {
+      const cards = [...document.querySelectorAll('#imgFileGrid .img-file-card')];
+      return {
+        names: cards.map(c => c.querySelector('.img-file-name').textContent),
+        nums: cards.map(c => c.querySelector('.img-file-num').textContent),
+        idx: cards.map(c => c.dataset.idx),
+        rm: cards.map(c => c.querySelector('[data-remove]').dataset.remove),
+        marks: cards.map(c => c.__mark || null),
+        stats: document.getElementById('imgTotalStats').textContent,
+      };
+    });
+    await drag(3, 0);   // 後ろ → 前(相手の前に入る)
+    let st = await state();
+    expect(st.names).toEqual(['d.jpg', 'a.jpg', 'b.jpg', 'c.jpg']);
+    expect(st.marks).toEqual(['card3', 'card0', 'card1', 'card2']);   // 同じ札が動いただけ
+    await drag(0, 2);   // 前 → 後ろ(相手の後ろに入る)
+    st = await state();
+    expect(st.names).toEqual(['a.jpg', 'b.jpg', 'd.jpg', 'c.jpg']);
+    expect(st.nums).toEqual(['1', '2', '3', '4']);
+    expect(st.idx).toEqual(['0', '1', '2', '3']);
+    expect(st.rm).toEqual(['0', '1', '2', '3']);
+    // 削除: 2 番目(b)を消す
+    await page.evaluate(() => document.querySelectorAll('#imgFileGrid [data-remove]')[1].click());
+    st = await state();
+    expect(st.names).toEqual(['a.jpg', 'd.jpg', 'c.jpg']);
+    expect(st.nums).toEqual(['1', '2', '3']);
+    expect(st.marks).toEqual(['card0', 'card3', 'card2']);
+    expect(st.stats).toContain('3枚の画像');
+    // PDF の並びも画面どおり(赤・灰・青)
+    await armCapture(page);
+    await clickGenerate(page);
+    const idx = await waitCapture(page, '%PDF');
+    const colors = await page.evaluate(async (idx) => {
+      const rd = await window.pdfjsLib.getDocument({ data: window.__caps[idx].bytes.slice(0) }).promise;
+      const out = [];
+      for (let i = 1; i <= rd.numPages; i++) {
+        const pg = await rd.getPage(i); const vp = pg.getViewport({ scale: 0.3 });
+        const cv = document.createElement('canvas'); cv.width = Math.ceil(vp.width); cv.height = Math.ceil(vp.height);
+        await pg.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+        const d = cv.getContext('2d').getImageData(Math.round(cv.width / 2), Math.round(cv.height / 2), 1, 1).data;
+        out.push(d[0] > 200 && d[1] < 80 ? 'red' : d[2] > 200 && d[0] < 80 ? 'blue' : 'gray');
+      }
+      return out;
+    }, idx);
+    expect(colors).toEqual(['red', 'gray', 'blue']);
+  });
+
 });

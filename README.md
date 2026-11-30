@@ -1,9 +1,9 @@
 # PDF Compact
 
-> **Version 4.9.0** · 2026-11-26
+> **Version 4.10.0** · 2026-12-01
 > ブラウザ完結型・サーバー不要・100% LOCAL の PDF ツールキット
 
-[![download](https://img.shields.io/badge/download-ZIP%20(4.9.0)-1a85ff?style=for-the-badge)](https://pdfcompact.pages.dev/PDF_Compact.zip)
+[![download](https://img.shields.io/badge/download-ZIP%20(4.10.0)-1a85ff?style=for-the-badge)](https://pdfcompact.pages.dev/PDF_Compact.zip)
 
 ---
 
@@ -47,6 +47,13 @@
 ---
 
 ## 📋 更新履歴
+
+### v4.10.0 (2026-12-01) — Minor (画像→PDF: 写真が多くても軽く)
+- **症状**: 写真が多いと並べ替えや PDF 作成が重い(利用者の報告)。一覧の見本に元の写真(1200 万画素)をそのまま使っていて、100 枚で 1GB を超えるメモリを抱えていた
+- **直し**: 一覧の見本は最大 320px で 1 回だけ作る(`createImageBitmap` の縮小指定・向きは EXIF どおり)。札は先に並べ、見本はあとから 4 枚ずつ埋める。並べ替え・削除は札を動かして番号だけ振り直す(イベントは一覧に 1 回だけ)。PDF 作成時の縮小は object URL で読み、base64 を経由しない
+- **測定**(作り物の写真 100 枚・4000×3000): 一覧に並ぶまで 1.7 秒→0.8 秒、読み込み後のメモリ +1,035MB→+317MB、並べ替え 77ms→31ms、PDF 作成 17.4 秒→10.8 秒(最大 2.9GB→1.8GB)。出来上がりの PDF は同じ(99 ページ・29MB)
+- PDF は今までどおり元の写真から作る(画質・向き・HEIC・TIFF・混ぜた PDF の扱いは変えていない)
+- **番犬**: 見本は 320px 以下・PDF は元の画素 / 見本も EXIF の向きどおり / 並べ替え・削除で札を作り直さず、順番・番号・PDF の並びは画面どおり。旧版(v4.9.0)に当てると 1 本目と 3 本目が落ちることを確認済み
 
 ### v4.9.0 (2026-11-26) — Minor (画像→PDF: 混ぜた PDF を元のまま結合)
 - **症状**: 写真と PDF を混ぜて1冊にすると、PDF のページが粗くなる(利用者の報告)。`renderPdfPageToJpeg`(無圧縮でも縮尺 2.5 ≒ 180dpi の JPEG)で全ページを描き直していたため。文字検索も消えていた
